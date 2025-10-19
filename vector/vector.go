@@ -426,6 +426,72 @@ func (z *Rasterizer) rasterizeDstRGBASrcUniformOpSrc(dst *image.RGBA, r image.Re
 		}
 	}
 }
+func rgba(R, G, B, A uint8) (r, g, b, a uint32) {
+	r = uint32(R)
+	r |= r << 8
+	r *= uint32(A)
+	r /= 0xff
+	g = uint32(G)
+	g |= g << 8
+	g *= uint32(A)
+	g /= 0xff
+	b = uint32(B)
+	b |= b << 8
+	b *= uint32(A)
+	b /= 0xff
+	a = uint32(A)
+	a |= a << 8
+	return
+}
+
+func atRGBA(i image.Image, x int, y int) (uint32, uint32, uint32, uint32) {
+	switch t := i.(type) {
+	case *image.NRGBA:
+		{
+			i := t.PixOffset(x, y)
+			s := t.Pix[i : i+4 : i+4] // Small cap improves performance, see https://golang.org/issue/27857
+			return rgba(s[0], s[1], s[2], s[3])
+		}
+	}
+	return i.At(x, y).RGBA()
+}
+
+func setRGBA(i draw.Image, c color.Color, x, y int) {
+	switch t := i.(type) {
+	case *image.NRGBA:
+		{
+			if !(image.Point{x, y}.In(t.Rect)) {
+				return
+			}
+			i := t.PixOffset(x, y)
+			s := t.Pix[i : i+4 : i+4]
+			r, g, b, a := c.RGBA()
+			if a == 0xffff {
+				s[0] = uint8(r >> 8)
+				s[1] = uint8(g >> 8)
+				s[2] = uint8(b >> 8)
+				s[3] = 0xff
+				return
+			}
+			if a == 0 {
+				s[0], s[1], s[2], s[3] = 0, 0, 0, 0
+				return
+			}
+			// Since Color.RGBA returns an alpha-premultiplied color, we should have r <= a && g <= a && b <= a.
+			r = (r * 0xffff) / a
+			g = (g * 0xffff) / a
+			b = (b * 0xffff) / a
+			s[0] = uint8(r >> 8)
+			s[1] = uint8(g >> 8)
+			s[2] = uint8(b >> 8)
+			s[3] = uint8(a >> 8)
+		}
+	default:
+		{
+			i.Set(x, y, c)
+		}
+	}
+}
 
 func (z *Rasterizer) rasterizeOpOver(dst draw.Image, r image.Rectangle, src image.Image, sp image.Point) {
 	z.accumulateMask()
@@ -433,19 +499,20 @@ func (z *Rasterizer) rasterizeOpOver(dst draw.Image, r image.Rectangle, src imag
 	outc := color.Color(&out)
 	for y, y1 := 0, r.Max.Y-r.Min.Y; y < y1; y++ {
 		for x, x1 := 0, r.Max.X-r.Min.X; x < x1; x++ {
-			sr, sg, sb, sa := src.At(sp.X+x, sp.Y+y).RGBA()
+			sr, sg, sb, sa := atRGBA(src, sp.X+x, sp.Y+y)
 			ma := z.bufU32[y*z.size.X+x]
+
+			dr, dg, db, da := atRGBA(dst, r.Min.X+x, r.Min.Y+y)
 
 			// This algorithm comes from the standard library's image/draw
 			// package.
-			dr, dg, db, da := dst.At(r.Min.X+x, r.Min.Y+y).RGBA()
 			a := 0xffff - (sa * ma / 0xffff)
 			out.R = uint16((dr*a + sr*ma) / 0xffff)
 			out.G = uint16((dg*a + sg*ma) / 0xffff)
 			out.B = uint16((db*a + sb*ma) / 0xffff)
 			out.A = uint16((da*a + sa*ma) / 0xffff)
 
-			dst.Set(r.Min.X+x, r.Min.Y+y, outc)
+			setRGBA(dst, outc, r.Min.X+x, r.Min.Y+y)
 		}
 	}
 }
